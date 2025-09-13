@@ -1,0 +1,48 @@
+
+        ================================
+        Wind Turbine RUL Prediction Report
+        ================================
+        
+        Turbine ID: 1
+        Filter Type: basic
+        Analysis Date: 2025-09-13 12:03:49
+        
+        Data Summary:
+        - Total Data Points: 200
+        - Data Length: 200 time steps
+        - Initial RUL: 500.0 hours (if available)
+        - Final Predicted RUL: 144.6 ± 6.3 hours
+        
+        Performance Metrics:
+        - Mean Absolute Error (MAE): 74.35 hours
+        - Root Mean Square Error (RMSE): 88.90 hours
+        - Mean Absolute Percentage Error (MAPE): 7230598873.60%
+        
+        Accuracy:
+        - Within 10 hours: 9.5%
+        - Within 25 hours: 18.5%
+        - Within 50 hours: 39.0%
+        
+        Prediction Quality:
+        - Prediction Stability: 0.215
+        - Mean Uncertainty: 6.26 hours
+        - Uncertainty Correlation: -0.206
+        
+        Critical Period Performance:
+        - Critical MAE (RUL < 50h): 156.95 hours
+        - Early Warning Accuracy: 0.0%
+        
+        Filter Statistics:
+        
+        - Resampling Rate: 0.27
+        - Average ESS: 620.0
+        - Min/Max ESS: 85.0 / 927.5
+            
+        
+        Recommendations:
+        ⚠ Consider tuning filter parameters for better accuracy
+⚠ Early warning system needs improvement
+⚠ Consider reducing process noise for more stable predictions
+
+        ================================
+        
