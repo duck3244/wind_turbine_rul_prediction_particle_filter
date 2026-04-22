@@ -8,6 +8,10 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from typing import Tuple, Dict, Any
 import warnings
+
+from utils import set_global_seed
+from config import DegradationConfig
+
 warnings.filterwarnings('ignore')
 
 
@@ -48,7 +52,7 @@ class WindTurbineDataLoader:
         Returns:
             시뮬레이션된 센서 데이터 DataFrame
         """
-        np.random.seed(seed)
+        set_global_seed(seed)
         time_steps = np.arange(self.data_length)
         
         # 정상 운전 시 기본 값들 (주기적 변동 포함)
@@ -69,7 +73,7 @@ class WindTurbineDataLoader:
         power_output = self._apply_power_degradation(base_power, degradation_factor)
         
         # RUL 계산 (남은 운전 시간, 단위: 시간)
-        max_rul = 500  # 최대 잔여 수명
+        max_rul = DegradationConfig().max_rul
         rul = max_rul * (1 - degradation_factor)
         
         data = pd.DataFrame({

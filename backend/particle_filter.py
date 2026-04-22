@@ -3,15 +3,20 @@ Particle Filter for RUL Prediction Module
 RUL 예측을 위한 Particle Filter 알고리즘 구현
 """
 
+import threading
 import numpy as np
 from scipy.stats import norm
 from numpy.random import uniform, randn
-from typing import Tuple, List, Optional
+from typing import Callable, Dict, Tuple, List, Optional
 import logging
+
+from config import DegradationConfig
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+_DEFAULT_DEGRADATION = DegradationConfig()
 
 
 class ParticleFilterRUL:
@@ -82,23 +87,24 @@ class ParticleFilterRUL:
             dt: 시간 간격
             degradation_model: degradation 모델 ('linear', 'exponential', 'weibull')
         """
+        cfg = _DEFAULT_DEGRADATION
+
         if degradation_model == 'linear':
             # 선형 degradation: 일정한 비율로 감소
-            degradation_rate = 1.0  # 시간당 1시간씩 감소
-            self.particles -= degradation_rate * dt
-            
+            self.particles -= cfg.linear_rate * dt
+
         elif degradation_model == 'exponential':
-            # 지수적 degradation: 시간이 지날수록 가속화
-            degradation_rate = 0.5 + 0.01 * (500 - self.particles)  # RUL이 낮을수록 빠른 degradation
+            # 지수적 degradation: 시간이 지날수록 가속화 (RUL이 낮을수록 빠름)
+            degradation_rate = cfg.exp_base_rate + cfg.exp_scale * (cfg.max_rul - self.particles)
             self.particles -= degradation_rate * dt
-            
+
         elif degradation_model == 'weibull':
             # Weibull degradation: 초기에는 느리게, 나중에는 빠르게
-            beta = 2.0  # shape parameter
-            eta = 300.0  # scale parameter
-            hazard_rate = (beta / eta) * ((500 - self.particles) / eta) ** (beta - 1)
+            beta = cfg.weibull_beta
+            eta = cfg.weibull_eta
+            hazard_rate = (beta / eta) * ((cfg.max_rul - self.particles) / eta) ** (beta - 1)
             self.particles -= hazard_rate * dt
-            
+
         else:
             raise ValueError("지원되지 않는 degradation 모델입니다.")
         
@@ -106,7 +112,7 @@ class ParticleFilterRUL:
         self.particles += randn(self.n_particles) * self.process_noise
         
         # RUL은 0 이하로 내려갈 수 없음
-        self.particles = np.clip(self.particles, 0, np.inf)
+        self.particles = np.maximum(self.particles, 0.0)
         
     def update(self, health_index: float, observation_model: str = 'linear') -> None:
         """
@@ -116,25 +122,45 @@ class ParticleFilterRUL:
             health_index: 관측된 건강 지수 (0-1)
             observation_model: 관측 모델 ('linear', 'exponential')
         """
+        cfg = _DEFAULT_DEGRADATION
+
         if observation_model == 'linear':
             # 선형 관계: health_index가 높을수록 RUL이 낮음
-            expected_rul = 500 * (1 - health_index)
-            
+            expected_rul = cfg.max_rul * (1 - health_index)
+
         elif observation_model == 'exponential':
             # 지수적 관계: health_index가 높아질수록 급격히 RUL 감소
-            expected_rul = 500 * np.exp(-3 * health_index)
-            
+            expected_rul = cfg.max_rul * np.exp(-cfg.exp_obs_decay * health_index)
+
         else:
             raise ValueError("지원되지 않는 관측 모델입니다.")
         
-        # 측정 노이즈를 고려한 likelihood 계산
+        # 측정 노이즈를 고려한 likelihood 계산 (로그 공간에서 계산하여 언더플로우 방지)
         measurement_std = self.measurement_noise * 100  # 절대값으로 변환
-        likelihood = norm.pdf(self.particles, expected_rul, measurement_std)
-        
-        # Weight 업데이트
-        self.weights *= likelihood
-        self.weights += 1e-300  # 0으로 나누기 방지
-        self.weights /= np.sum(self.weights)  # 정규화
+        log_likelihood = norm.logpdf(self.particles, expected_rul, measurement_std)
+
+        # 로그 공간에서 weight 업데이트: log(w) += log(likelihood)
+        # 현재 weights는 선형 공간이므로 로그 변환 후 합산
+        with np.errstate(divide='ignore'):
+            log_weights = np.log(self.weights) + log_likelihood
+
+        # 수치 안정성을 위해 최대값을 빼준 뒤 지수화 (softmax trick)
+        max_log_weight = np.max(log_weights)
+        if not np.isfinite(max_log_weight):
+            # 모든 likelihood가 사실상 0인 경우: 균등 분포로 복구
+            logger.warning("모든 파티클의 likelihood가 0 — 균등 가중치로 복구")
+            self.weights = np.ones(self.n_particles) / self.n_particles
+            return
+
+        shifted = log_weights - max_log_weight
+        new_weights = np.exp(shifted)
+        weight_sum = np.sum(new_weights)
+        if weight_sum <= 0 or not np.isfinite(weight_sum):
+            logger.warning("가중치 합이 비정상 — 균등 가중치로 복구")
+            self.weights = np.ones(self.n_particles) / self.n_particles
+            return
+
+        self.weights = new_weights / weight_sum
         
     def resample(self, method: str = 'systematic') -> bool:
         """
@@ -249,51 +275,77 @@ class ParticleFilterRUL:
         
         return lower_bound, upper_bound
     
-    def run_filter(self, 
-                   health_indices: List[float], 
+    def run_filter(self,
+                   health_indices: List[float],
                    dt: float = 1.0,
                    degradation_model: str = 'linear',
-                   observation_model: str = 'linear') -> Tuple[np.ndarray, np.ndarray]:
+                   observation_model: str = 'linear',
+                   on_step: Optional[Callable[[int, Dict[str, float]], None]] = None,
+                   cancel_event: Optional[threading.Event] = None) -> Tuple[np.ndarray, np.ndarray]:
         """
-        전체 필터 실행
-        
+        전체 필터 실행.
+
         Args:
             health_indices: 건강 지수 시계열 데이터
             dt: 시간 간격
             degradation_model: degradation 모델
             observation_model: 관측 모델
-            
+            on_step: 각 스텝 완료 후 호출될 콜백 (step_index, payload).
+                     payload: step, rul, std, ess, resampled, health_index, total.
+                     필터 내부 루프에서 호출되므로 가볍게 유지해야 한다.
+            cancel_event: set() 되면 루프를 조기 종료한다. 결과는 부분 시계열이 된다.
+
         Returns:
-            (RUL 추정값들, 불확실성들)
+            (RUL 추정값들, 불확실성들) — 취소되었더라도 지금까지 계산된 분량만 반환.
         """
         self.rul_estimates = []
         self.uncertainties = []
         self.effective_sample_sizes = []
         self.resampling_history = []
-        
-        logger.info(f"필터 실행 시작: {len(health_indices)} time steps")
-        
+
+        total = len(health_indices)
+        logger.info(f"필터 실행 시작: {total} time steps")
+
         for i, health_index in enumerate(health_indices):
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info("필터 실행 취소됨 (step %d/%d)", i, total)
+                break
+
             # Prediction
             if i > 0:  # 첫 번째 스텝은 예측 없이 시작
                 self.predict(dt, degradation_model)
-            
+
             # Update
             self.update(health_index, observation_model)
-            
+
             # Resample
             resampled = self.resample()
-            
+
             # Estimate
             rul_est, rul_std = self.estimate()
             self.rul_estimates.append(rul_est)
             self.uncertainties.append(rul_std)
-            
+
+            if on_step is not None:
+                ess = self.effective_sample_sizes[-1] if self.effective_sample_sizes else 0.0
+                try:
+                    on_step(i, {
+                        "step": i,
+                        "total": total,
+                        "rul": float(rul_est),
+                        "std": float(rul_std),
+                        "ess": float(ess),
+                        "resampled": bool(resampled),
+                        "health_index": float(health_index),
+                    })
+                except Exception:  # 콜백 예외가 필터를 죽이지 않도록 보호
+                    logger.exception("on_step callback raised")
+
             # 로깅 (매 50 스텝마다)
             if i % 50 == 0:
                 ess = self.effective_sample_sizes[-1] if self.effective_sample_sizes else 0
                 logger.info(f"Step {i}: RUL={rul_est:.1f}±{rul_std:.1f}, ESS={ess:.1f}, Resampled={resampled}")
-        
+
         logger.info("필터 실행 완료")
         return np.array(self.rul_estimates), np.array(self.uncertainties)
     
@@ -391,8 +443,8 @@ class AdaptiveParticleFilter(ParticleFilterRUL):
             self.weights = new_weights
             
         elif new_n < self.n_particles:
-            # 파티클 감소: 가중치 기반 선택
-            indices = np.random.choice(self.n_particles, new_n, p=self.weights, replace=False)
+            # 파티클 감소: 가중치 기반 선택 (0가중치가 많을 때를 대비해 replace=True)
+            indices = np.random.choice(self.n_particles, new_n, p=self.weights, replace=True)
             self.particles = self.particles[indices]
             self.weights = np.ones(new_n) / new_n
             

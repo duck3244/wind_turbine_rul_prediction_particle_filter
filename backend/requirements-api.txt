@@ -1,0 +1,12 @@
+# FastAPI stack for the web dashboard.
+# 기존 requirements.txt 와 함께 설치한다:
+#   pip install -r requirements.txt -r requirements-api.txt
+
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.6,<3.0
+orjson>=3.10,<4.0
+python-multipart>=0.0.9
+
+# 테스트 도우미
+httpx>=0.27,<1.0

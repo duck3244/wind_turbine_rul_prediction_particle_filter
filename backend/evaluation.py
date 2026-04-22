@@ -45,15 +45,29 @@ class PerformanceEvaluator:
         mse = mean_squared_error(true_values, predicted_values)
         rmse = np.sqrt(mse)
         
-        # 상대 오차 지표
-        mape = np.mean(np.abs((true_values - predicted_values) / true_values)) * 100
-        
-        # 절대 백분율 오차의 중앙값
-        mdape = np.median(np.abs((true_values - predicted_values) / true_values)) * 100
-        
-        # 대칭 절대 백분율 오차
-        smape = np.mean(2 * np.abs(predicted_values - true_values) / 
-                       (np.abs(predicted_values) + np.abs(true_values))) * 100
+        # 상대 오차 지표 (RUL은 0에 도달할 수 있으므로 0인 샘플은 제외하고 계산)
+        nonzero_mask = np.abs(true_values) > 1e-8
+        if np.any(nonzero_mask):
+            rel_err = np.abs(
+                (true_values[nonzero_mask] - predicted_values[nonzero_mask])
+                / true_values[nonzero_mask]
+            )
+            mape = np.mean(rel_err) * 100
+            mdape = np.median(rel_err) * 100
+        else:
+            mape = float('nan')
+            mdape = float('nan')
+
+        # 대칭 절대 백분율 오차 (분모도 0 방어)
+        denom = np.abs(predicted_values) + np.abs(true_values)
+        smape_mask = denom > 1e-8
+        if np.any(smape_mask):
+            smape = np.mean(
+                2 * np.abs(predicted_values[smape_mask] - true_values[smape_mask])
+                / denom[smape_mask]
+            ) * 100
+        else:
+            smape = float('nan')
         
         # 결정계수
         r2 = r2_score(true_values, predicted_values)

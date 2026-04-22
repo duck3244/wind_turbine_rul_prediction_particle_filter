@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from data_loader import WindTurbineDataLoader
 from particle_filter import ParticleFilterRUL, AdaptiveParticleFilter, MultiModelParticleFilter
+from config import DegradationConfig
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
@@ -268,10 +269,32 @@ class RULPredictor:
         예측 성능 평가
 
         Returns:
-            성능 지표 딕셔너리
+            성능 지표 딕셔너리. true_rul이 없으면 불확실성 기반 지표만 반환.
         """
-        if self.rul_predictions is None or self.true_rul is None:
-            raise ValueError("예측값과 실제값이 모두 필요합니다.")
+        if self.rul_predictions is None:
+            raise ValueError("RUL 예측값이 없습니다. 먼저 predict_rul()을 호출하세요.")
+
+        if self.true_rul is None:
+            logger.warning("true_rul이 없어 불확실성 기반 지표만 계산합니다.")
+            prediction_stability = 1.0 / (1.0 + np.std(np.diff(self.rul_predictions)))
+            self.performance_metrics = {
+                'mae': float('nan'),
+                'rmse': float('nan'),
+                'mape': float('nan'),
+                'accuracy_5h': float('nan'),
+                'accuracy_10h': float('nan'),
+                'accuracy_25h': float('nan'),
+                'accuracy_50h': float('nan'),
+                'prediction_stability': prediction_stability,
+                'correlation': float('nan'),
+                'r2_score': float('nan'),
+                'mean_uncertainty': float(np.mean(self.uncertainties)) if self.uncertainties is not None else float('nan'),
+                'uncertainty_correlation': float('nan'),
+                'critical_mae': float('nan'),
+                'early_warning_accuracy': float('nan'),
+                'overall_score': float('nan'),
+            }
+            return self.performance_metrics
 
         # 기본 성능 지표
         mae = np.mean(np.abs(self.rul_predictions - self.true_rul))
@@ -652,19 +675,21 @@ class RULPredictor:
         if not self.performance_metrics:
             self.evaluate_performance()
 
+        initial_rul_str = f"{self.true_rul[0]:.1f} hours" if self.true_rul is not None else "N/A"
+
         report = f"""
         ================================
         Wind Turbine RUL Prediction Report
         ================================
-        
+
         Turbine ID: {self.turbine_id}
         Filter Type: {self.filter_type}
         Analysis Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-        
+
         Data Summary:
         - Total Data Points: {len(self.sensor_data) if self.sensor_data is not None else 'N/A'}
         - Data Length: {len(self.rul_predictions) if self.rul_predictions is not None else 'N/A'} time steps
-        - Initial RUL: {self.true_rul[0]:.1f} hours (if available)
+        - Initial RUL: {initial_rul_str}
         - Final Predicted RUL: {self.rul_predictions[-1]:.1f} ± {self.uncertainties[-1]:.1f} hours
         
         Performance Metrics:
@@ -768,7 +793,7 @@ class RULPredictor:
             return rul_est, rul_std
         else:
             # 정적 예측 (필터 업데이트 없음)
-            static_rul = 500 * (1 - health_index)  # 간단한 선형 모델
+            static_rul = DegradationConfig().max_rul * (1 - health_index)  # 간단한 선형 모델
             return static_rul, 0.0
 
 
